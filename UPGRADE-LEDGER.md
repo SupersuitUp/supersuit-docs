@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.0.0**
+**Latest version: v9.1.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -65,3 +65,4 @@ Newest last.
 ### → v8.9.0 (116 changes, the most to catch-up-pluma and catch-up)
 ### → v8.10.0 (388 changes, the most to S2S and Company experiments)
 ### → v9.0.0 (Supertools overhaul: faster, with your projects, what is next for each, your team, and what each supersession is doing for you)
+### → v9.1.0 (30 fixes from your reports, review voice clips in the shared player, and an icon for every personal supertool)
