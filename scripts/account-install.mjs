@@ -29,7 +29,7 @@
 // sender holds the second): this file must run with nothing else on disk. Change the token shape in
 // all three, and run tests/account-install.test.mjs, tests/plugin-headers.test.mjs.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, chmodSync, realpathSync, rmSync, readdirSync, lstatSync, readlinkSync, renameSync } from "node:fs";
-import { join, dirname, resolve, sep } from "node:path";
+import { join, dirname, resolve, sep, win32 } from "node:path";
 import { homedir, hostname } from "node:os";
 import { spawnSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -117,10 +117,24 @@ export function supersuitInstallPath(dir = claudeDir()) {
  * (FREEDOM_SESSION_ALIVE=off) and CLAUDE_PLUGIN_ROOT emptied, so there is one writer of the resolver
  * and this file still imports nothing. -> true when supersuit-lib is there afterwards.
  */
+/**
+ * The bash that runs the hook: on Windows Git's bash.exe by its full path, since a bare `bash` from
+ * PowerShell is the WSL launcher in System32 or nothing. The rule of bashShell in
+ * .agents/lib/supersuit-which.mjs, inlined because this file imports only node's modules. Elsewhere
+ * plain `bash` from PATH, as before.
+ */
+export function hookBash({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  if (platform !== "win32") return "bash";
+  return [env.CLAUDE_CODE_GIT_BASH_PATH,
+    env.ProgramFiles && win32.join(env.ProgramFiles, "Git", "bin", "bash.exe"),
+    env.LOCALAPPDATA && win32.join(env.LOCALAPPDATA, "Programs", "Git", "bin", "bash.exe"),
+  ].filter(Boolean).find((p) => exists(p)) ?? "bash";
+}
+
 export function primeResolver(installPath, { home: h = home(), env = process.env } = {}) {
   const hook = installPath ? join(installPath, "hooks", "session-alive.sh") : null;
   if (hook && existsSync(hook)) {
-    spawnSync("bash", [hook], { input: "", stdio: ["pipe", "ignore", "ignore"], timeout: 30_000,
+    spawnSync(hookBash({ env }), [hook], { input: "", stdio: ["pipe", "ignore", "ignore"], timeout: 30_000,
       env: { ...env, HOME: h, FREEDOM_HOME: h, CLAUDE_PLUGIN_ROOT: "", FREEDOM_SESSION_ALIVE: "off" } });
   }
   return existsSync(join(h, ".supersuit", "bin", "supersuit-lib"));
