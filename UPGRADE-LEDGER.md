@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.2.0**
+**Latest version: v9.3.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -67,3 +67,4 @@ Newest last.
 ### → v9.0.0 (Supertools overhaul: faster, with your projects, what is next for each, your team, and what each supersession is doing for you)
 ### → v9.1.0 (30 fixes from your reports, review voice clips in the shared player, and an icon for every personal supertool)
 ### → v9.2.0 (539 changes, the most to River and send-message)
+### → v9.3.0 (Faster, steadier catch-up, standing send approvals that hold, and a round of fixes from your reports)
