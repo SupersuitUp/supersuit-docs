@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.4.0**
+**Latest version: v9.5.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -69,3 +69,4 @@ Newest last.
 ### → v9.2.0 (539 changes, the most to River and send-message)
 ### → v9.3.0 (Faster, steadier catch-up, standing send approvals that hold, and a round of fixes from your reports)
 ### → v9.4.0 (Fixes from your reports: catch-up, building skills, timed texts with photos, Google sign-in and more)
+### → v9.5.0 (Catch-up runs land cleanly, to-dos in your own words, and about fifty reported fixes)
