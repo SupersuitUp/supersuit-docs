@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.9.1**
+**Latest version: v9.10.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -75,3 +75,4 @@ Newest last.
 ### → v9.8.0 (Catch-up, sending, Windows and Supertools fixes from your reports)
 ### → v9.9.0 (Catch-up, sending, Windows and a Mac message feed for PCs, from your reports)
 ### → v9.9.1 (Safer command recurrents and a cleaner catch-up record, from your reports)
+### → v9.10.0 (About 70 report fixes across catch-up, sending, recurrents, superskills, safety hooks and landing)
