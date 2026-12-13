@@ -6,7 +6,7 @@
 //   node account-install.mjs --check    say what would happen, change nothing
 //   node account-install.mjs --switch   also move a Mac that gets Supersuit from GitHub today
 //   node account-install.mjs --no-sign-in   stop instead of signing in (the unattended move in an update)
-//   node account-install.mjs --codex    install Supersuit into Codex on a Mac with no Claude Code
+//   node account-install.mjs --codex    prints the one line: Supersuit runs in Claude Code
 //   node account-install.mjs headers    the marketplace's headersHelper (Claude Code runs this)
 //
 // Design: "Installing Freedom without GitHub" (2026-10-14) and superproject install-without-github,
@@ -34,6 +34,10 @@ import { homedir, hostname } from "node:os";
 import { spawnSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+
+/** What `--codex` says now (claude-code-as-the-only-orchestrator design, 2026-12-12). This file runs downloaded alone, so
+ *  it keeps its own copy of the line; tests/account-install.test.mjs holds it equal to supersuit-harness-setup.mjs's. */
+export const ORCHESTRATOR_LINE = "Supersuit runs in Claude Code. Codex runs as a worker that Pluma calls.";
 
 export const MARKETPLACE_URL = "https://app.supersuit.co/api/plugin/marketplace.json";
 export const MIN_CLAUDE = "2.1.238";
@@ -399,26 +403,6 @@ export async function installCodexSource({ home: h = home(), token, portal = POR
   return { dir, version, changed: true };
 }
 
-/** `--codex`: sign in if needed, fetch the release, then let that release install itself into Codex. */
-async function installIntoCodex({ check, noSignIn }) {
-  if (check) { say("would sign in if needed, download the release from your Supersuit account and install it into Codex"); return 0; }
-  if (!readJson(join(stateDir(), "auth.json"))?.refreshToken) {
-    if (noSignIn) throw new Error("not signed in to Supersuit; nothing was changed");
-    say(`Signed in as ${await signIn()}`);
-  } else say("Already signed in to Supersuit");
-  const token = await idToken();
-  if (!token) throw new Error("this computer's Supersuit sign-in did not give a token; sign in again (delete ~/.supersuit/auth.json, then run this again)");
-  const { dir, version } = await installCodexSource({ token });
-  say(`Supersuit ${version} downloaded and its checksum matched`);
-  const r = spawnSync(process.execPath, [join(dir, ".agents", "lib", "supersuit-codex.mjs"), "install", "--source", dir, "--cwd", home()],
-    { encoding: "utf8", timeout: 300_000 });
-  if (r.status !== 0) throw new Error(`Codex did not take the install: ${String(r.stderr || r.stdout || r.error?.message).trim().split("\n").pop()}`);
-  // Codex runs no Claude Code hook here, so the skills' resolver is put in place now, as install() does.
-  if (!primeResolver(dir)) say("Supersuit's skill runner is not in place yet; it arrives with the first Codex session");
-  say(`Supersuit ${version} is in Codex. Quit Codex, open it again, start a new chat, and run $supersuit:activate-or-update-supersuit.`);
-  return 0;
-}
-
 // Inline, not supersuit-is-main.mjs: a fresh Mac downloads this file alone (see the header), so it
 // cannot import the helper. Same rule restated, the eval check included (#1033): under `node -e`
 // argv[1] is the first extra argument, which can be this file's own path, and nothing is main.
@@ -441,9 +425,12 @@ if (isMain) {
     process.exitCode = line ? 0 : 1;
   } else {
     try {
-      process.exitCode = args.includes("--codex")
-        ? await installIntoCodex({ check: args.includes("--check"), noSignIn: args.includes("--no-sign-in") })
-        : await install({ check: args.includes("--check"), switchFromGithub: args.includes("--switch"), noSignIn: args.includes("--no-sign-in") });
+      if (args.includes("--codex")) {
+        say(`${ORCHESTRATOR_LINE} Install Claude Code, then run: node account-install.mjs`);
+        process.exitCode = 1;
+      } else {
+        process.exitCode = await install({ check: args.includes("--check"), switchFromGithub: args.includes("--switch"), noSignIn: args.includes("--no-sign-in") });
+      }
     } catch (e) {
       say(`Stopped: ${e.message}`);
       process.exitCode = 1;

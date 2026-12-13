@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.12.0**
+**Latest version: v9.13.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -79,3 +79,4 @@ Newest last.
 ### → v9.10.1 (Scheduled work runs again: recurrents keep your bypass, sends fire on time, and supersession titles name what they are about)
 ### → v9.11.0 (Windows chats reconnect after a night's sleep, and catch-up keeps its place)
 ### → v9.12.0 (Superskill offers for everyone, ongoing supersessions, and a backup check before any bulk delete)
+### → v9.13.0 (Catch-up says what it skipped or could not read, a recurrent can email its report after one tap, and Supertools stays up on Windows)
