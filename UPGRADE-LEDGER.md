@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.17.0**
+**Latest version: v9.18.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -84,3 +84,4 @@ Newest last.
 ### → v9.15.0 (Email reads finish in a run or two, sends to Teams and groups go through the card, and Supersuit moves out of Codex)
 ### → v9.16.0 (Catch-up reads its own records right, the closing question stays with your superproject, and calendar meetings can reach people's records)
 ### → v9.17.0 (Fixes from members' reports: catch-up, skill tools, Supertools steps, and open messaging)
+### → v9.18.0 (A window when you run out of usage, fixed messages approved once, and steadier catch-up)

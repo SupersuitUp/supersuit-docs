@@ -49,6 +49,8 @@ const PROJECT = process.env.FREEDOM_FIREBASE_PROJECT || "cci-paos-analytics";
 const home = () => process.env.FREEDOM_HOME || homedir();
 const stateDir = () => join(home(), ".supersuit");
 const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(home(), ".claude");
+// Its own copy of supersuit-json-file.mjs's readJsonOrNull: an import of ours breaks this file everywhere it runs alone
+// (supersuit-dev#7284; tests/files-that-run-alone.test.mjs starts it in an empty folder).
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };
 
 // ── pure decisions, tested ─────────────────────────────────────────────────────────────────────
@@ -269,14 +271,21 @@ async function install({ check, switchFromGithub, noSignIn }) {
   const bin = join(stateDir(), "bin");
   mkdirSync(bin, { recursive: true });
   const helperFile = join(bin, "supersuit-account.mjs");
-  copyFileSync(realpathSync(fileURLToPath(import.meta.url)), helperFile);
-  chmodSync(helperFile, 0o755);
+  // Checked under another name, then moved over the old one: a helper that does not work must never replace one that does,
+  // because every later update of this computer runs it first (supersuit-dev#7284).
+  const staged = join(bin, `supersuit-account.${process.pid}.next.mjs`);
+  try {
+    copyFileSync(realpathSync(fileURLToPath(import.meta.url)), staged);
+    chmodSync(staged, 0o755);
+    // Run it the way Claude Code will: sh on a Mac, the system shell (cmd.exe) on Windows.
+    const command = helperCommand(stableNode(), staged);
+    const probe = process.platform === "win32"
+      ? spawnSync(command, { shell: true, encoding: "utf8", timeout: 10_000 })
+      : spawnSync("sh", ["-c", command], { encoding: "utf8", timeout: 10_000 });
+    if (probe.status !== 0 || !headerJson(JSON.parse(probe.stdout || "{}").Authorization?.slice(7))) throw new Error("the sign-in helper did not print a header; nothing was changed in Claude Code");
+    renameSync(staged, helperFile);
+  } finally { rmSync(staged, { force: true }); }
   const helper = helperCommand(stableNode(), helperFile);
-  // Run it the way Claude Code will: sh on a Mac, the system shell (cmd.exe) on Windows.
-  const probe = process.platform === "win32"
-    ? spawnSync(helper, { shell: true, encoding: "utf8", timeout: 10_000 })
-    : spawnSync("sh", ["-c", helper], { encoding: "utf8", timeout: 10_000 });
-  if (probe.status !== 0 || !headerJson(JSON.parse(probe.stdout || "{}").Authorization?.slice(7))) throw new Error("the sign-in helper did not print a header; nothing was changed in Claude Code");
 
   const settingsFile = join(claudeDir(), "settings.json");
   mkdirSync(claudeDir(), { recursive: true });
