@@ -280,7 +280,19 @@ freedom_mode() {
 # One prompt, used by the exec at the end and by --print-handoff, so the two cannot disagree.
 HANDOFF_PROMPT="Read \$INSTALL_SKILL_FILE and follow it exactly. It is the Supersuit install skill. It is run TOGETHER with the person who invited them, who should be on a call or in the room; the skill's first section asks, and if they are not, you stop there and say so, running nothing."
 handoff_prompt() { printf '%s' "${HANDOFF_PROMPT//\$INSTALL_SKILL_FILE/$INSTALL_SKILL_FILE}"; }
+# WHERE THE AGENT OPENS: never the home folder (supersuit-dev#7552). Claude Code lists every folder below the one it
+# opens in, before anyone types, and a new Terminal window is in the home folder. So on a new Mac, macOS asked for
+# music, network volumes and iCloud, which this install never uses. It opens in the workspace this Mac records, else in
+# an empty folder of its own. Every path the install skill uses is absolute, so the folder changes nothing else.
+start_dir() {
+  local w
+  w="$(sed -n 's/.*"workspace"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "${FREEDOM_HOME:-$HOME}/.supersuit/config.json" 2>/dev/null | head -1)"
+  case "$w" in "~/"*) w="$HOME/${w#??}" ;; esac
+  if [ -n "$w" ] && [ -d "$w" ]; then printf '%s' "$w"; else printf '%s' "$HOME/.supersuit-install"; fi
+}
 handoff_cmd() {
+  printf 'mkdir -p "%s" && cd "%s" && ' "$(start_dir)" "$(start_dir)"
   printf 'claude --permission-mode %s "%s"\n' "$(freedom_mode)" "$(handoff_prompt)"
 }
 
@@ -510,4 +522,6 @@ fi
 # formality. A new operator followed the skill alone on 2026-09-19, dead-ended at the editor
 # and filed four defects from a bare terminal in his first hour (Gary: "let's not allow people
 # to manually install").
+START_DIR="$(start_dir)"
+mkdir -p "$START_DIR" && cd "$START_DIR" || echo "  Could not open $START_DIR, so your agent opens here instead."
 exec claude --permission-mode "$(freedom_mode)" "$(handoff_prompt)"
