@@ -35,6 +35,8 @@
 #   bash bootstrap.sh --dry-run        # print what would happen, change nothing
 #   bash bootstrap.sh --no-launch      # stop before the handoff
 #   bash bootstrap.sh --print-handoff  # show the handoff command and exit
+#   bash bootstrap.sh --harness codex --dry-run  # the plan for a computer with only Codex, which is not available yet
+#   bash bootstrap.sh --try-codex      # ask which AI program Pluma runs in, on a test computer
 #
 # Executable form of:
 #   https://supersuit.wiki/freedom/supersuit-up-workshop/install-your-tools
@@ -60,20 +62,40 @@ LOG_FILE="$HOME/.freedom-setup.log"
 DRY_RUN=0
 NO_LAUNCH=0
 PRINT_HANDOFF=0
+HARNESS=claude
+HARNESS_GIVEN=0
+# THE ONE LINE THAT OPENS CODEX TO EVERYBODY (supersuit-dev#7993; Gary Sheng, 2026-12-24). 0 until one real computer with
+# only Codex has passed. Then 1: a new Mac is asked, and --harness codex installs. --try-codex opens it for one run.
+CODEX_OPEN=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --no-launch) NO_LAUNCH=1 ;;
     --print-handoff) PRINT_HANDOFF=1 ;;
+    --harness) shift; HARNESS="${1:-}"; HARNESS_GIVEN=1 ;;
+    --try-codex) CODEX_OPEN=1 ;;
     -h|--help)
-      grep '^#' "$0" | grep -v '^#!' | sed 's/^# \{0,1\}//' | head -36
+      grep '^#' "$0" | grep -v '^#!' | sed 's/^# \{0,1\}//' | head -38
       exit 0
       ;;
     *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
   esac
   shift
 done
+
+# A COMPUTER WITH ONLY CODEX (supersuit-dev#7993). While Codex is not open, this says so here, before anything is
+# installed or anyone signs in, and not after both. --dry-run shows the Codex plan at any time.
+case "$HARNESS" in
+  claude) ;;
+  codex)
+    if [[ "$DRY_RUN" -eq 0 && "$CODEX_OPEN" -eq 0 ]]; then
+      echo "Supersuit cannot set up a computer that has only Codex yet. It needs Claude Code and a Claude account."
+      echo "Nothing was installed. With a Claude account, run this again without --harness codex."
+      exit 1
+    fi ;;
+  *) echo "Unknown harness: ${HARNESS:-none given} (claude or codex)"; exit 1 ;;
+esac
 
 # ---------- Logging and failure handling ----------
 
@@ -93,10 +115,11 @@ log_line() {
 # without replacing them leaves someone watching a black terminal install software onto their
 # own machine. If you take the prompts away, you owe them a receipt.
 #
-# Three surfaces, and each covers a case the others cannot:
+# Two surfaces, and each covers a case the other cannot:
 #   the terminal   carries the explanation, and always works
-#   a Mac banner   covers the ten minutes they walk away from a Homebrew download
 #   the receipt    ~/Freedom-install-receipt.txt, what changed and how to undo it, kept
+# There is no notification banner: its first use raised a macOS permission box, and setup asks
+# nothing it does not need (activation audit, task 16b, 2026-12-22).
 #
 # NOT THE SAME FILE AS $LOG_FILE, and both stay. ~/.freedom-setup.log is a timestamped
 # machine log for diagnosing a failed run. The receipt is a plain-text document for the
@@ -111,7 +134,6 @@ log_line() {
 # NOTHING HERE MAY EVER FAIL THE INSTALL. Every side effect is best-effort.
 
 RECEIPT="$HOME/Freedom-install-receipt.txt"
-BANNERS=0   # set to 1 by ask_banners once the operator has been told what is coming
 
 receipt_init() {
   [[ "$DRY_RUN" -eq 1 || -f "$RECEIPT" ]] && return 0
@@ -141,34 +163,6 @@ receipt_add() {
   } >> "$RECEIPT" 2>/dev/null || true
 }
 
-# Arguments reach osascript as argv rather than interpolated into the script text, so a
-# title containing a quote cannot break or inject into the AppleScript.
-banner() {
-  [[ "$BANNERS" -eq 1 ]] || return 0
-  osascript -e 'on run argv' \
-    -e 'display notification (item 1 of argv) with title "Supersuit install"' \
-    -e 'end run' -- "$1" >/dev/null 2>&1 || true
-}
-
-# Explain the macOS notification box BEFORE triggering it. The first `display notification`
-# raises a permission dialog, and an unexplained system dialog during the one session where
-# nothing works yet is the opposite of reassuring. This is the same courtesy the Homebrew
-# step already extends about the invisible password typing.
-ask_banners() {
-  [[ "$DRY_RUN" -eq 1 ]] && return 0
-  command -v osascript >/dev/null 2>&1 || return 0
-  echo ""
-  echo "  This takes about ten minutes, and most of it is downloading."
-  echo "  I can send you a notification as each step starts, so you can go"
-  echo "  and do something else and still see where I got to."
-  echo ""
-  echo "  Your Mac is about to ask whether to allow that. Saying no is fine:"
-  echo "  you will still see every step here in this window."
-  echo ""
-  BANNERS=1
-  banner "Setup started. I will tell you what I am doing at each step."
-}
-
 # step_begin <title> [doing] [changes] [not-touched] [undo]
 #
 # The four-line block is the whole safety measure. `Not touched:` is the line that converts a
@@ -187,7 +181,6 @@ step_begin() {
     echo ""
   fi
   log_line "BEGIN $1"
-  banner "$1"
   receipt_add "$1" "${3:-}" "${5:-}"
 }
 
@@ -205,7 +198,6 @@ step_done() {
 
 on_fail() {
   log_line "FAIL  $CURRENT_STEP"
-  banner "Setup stopped during: $CURRENT_STEP"
   echo ""
   echo "=================================================="
   echo "  Setup hit a problem during: $CURRENT_STEP"
@@ -279,7 +271,13 @@ freedom_mode() {
 }
 # One prompt, used by the exec at the end and by --print-handoff, so the two cannot disagree.
 HANDOFF_PROMPT="Read \$INSTALL_SKILL_FILE and follow it exactly. It is the Supersuit install skill. It is run TOGETHER with the person who invited them, who should be on a call or in the room; the skill's first section asks, and if they are not, you stop there and say so, running nothing."
-handoff_prompt() { printf '%s' "${HANDOFF_PROMPT//\$INSTALL_SKILL_FILE/$INSTALL_SKILL_FILE}"; }
+handoff_prompt() {
+  printf '%s' "${HANDOFF_PROMPT//\$INSTALL_SKILL_FILE/$INSTALL_SKILL_FILE}"
+  [[ "$HARNESS" == codex ]] && printf '%s' " This person runs Supersuit in Codex only and has no Claude account, so take the skill's Codex-first branch."
+  return 0
+}
+# Codex's own words for the same recorded choice: full access where Claude Code would run on bypass, else it asks.
+codex_access() { case "$(freedom_mode)" in bypassPermissions) printf '%s' "-s danger-full-access -a never" ;; *) printf '%s' "-s workspace-write -a on-request" ;; esac; }
 # WHERE THE AGENT OPENS: never the home folder (supersuit-dev#7552). Claude Code lists every folder below the one it
 # opens in, before anyone types, and a new Terminal window is in the home folder. So on a new Mac, macOS asked for
 # music, network volumes and iCloud, which this install never uses. It opens in the workspace this Mac records, else in
@@ -288,11 +286,12 @@ start_dir() {
   local w
   w="$(sed -n 's/.*"workspace"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
     "${FREEDOM_HOME:-$HOME}/.supersuit/config.json" 2>/dev/null | head -1)"
-  case "$w" in "~/"*) w="$HOME/${w#??}" ;; esac
+  case "$w" in \~/*) w="$HOME/${w#??}" ;; esac
   if [ -n "$w" ] && [ -d "$w" ]; then printf '%s' "$w"; else printf '%s' "$HOME/.supersuit-install"; fi
 }
 handoff_cmd() {
   printf 'mkdir -p "%s" && cd "%s" && ' "$(start_dir)" "$(start_dir)"
+  if [[ "$HARNESS" == codex ]]; then printf 'codex %s "%s"\n' "$(codex_access)" "$(handoff_prompt)"; return; fi
   printf 'claude --permission-mode %s "%s"\n' "$(freedom_mode)" "$(handoff_prompt)"
 }
 
@@ -319,6 +318,44 @@ if [[ "${OS_VERSION%%.*}" -lt 13 ]]; then
   exit 1
 fi
 
+# ---------- Which AI program ----------
+#
+# Asked only on a new Mac with a person at the keyboard. A Mac that has Claude Code, a piped run and a dry run get no
+# question, and their setup is the same as before. Return, or anything that is not 2, is Claude Code.
+ask_harness() {
+  local answer=""
+  echo ""
+  echo "Which AI program will Pluma run in?"
+  echo ""
+  echo "  1  Claude Code  (recommended)"
+  echo "     You have a Claude account, or will make one."
+  echo ""
+  echo "  2  Codex"
+  echo "     You have a ChatGPT account and no Claude account."
+  echo ""
+  printf 'Press Return for 1, or type 2: '
+  read -r answer || answer=""
+  [[ "$answer" =~ ^[[:space:]]*2[[:space:]]*$ ]] || return 0
+  HARNESS=codex
+  echo ""
+  echo "Codex it is. Nothing from Claude will be installed."
+  echo ""
+  echo "Setup will:"
+  echo "  1  Install Codex"
+  echo "  2  Open it, so you can sign in to ChatGPT"
+  echo "  3  Put Supersuit in Codex"
+  echo ""
+  echo "Some parts work only in Claude Code for now."
+  echo "Setup lists them at the end."
+  echo ""
+  printf 'Press Return to start. '
+  read -r answer || true
+}
+if [[ "$CODEX_OPEN" -eq 1 && "$HARNESS_GIVEN" -eq 0 && "$DRY_RUN" -eq 0 && -t 0 ]] \
+  && ! command -v claude >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/claude" ]]; then
+  ask_harness
+fi
+
 echo "=================================================="
 echo "  Supersuit BOOTSTRAP"
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -328,10 +365,6 @@ echo "  Four steps, then your agent takes over."
 echo "  Log: $LOG_FILE"
 echo "=================================================="
 log_line "=== bootstrap run started (dry_run=$DRY_RUN) ==="
-
-# Offered before the first step, so the operator hears about the notification box from this
-# script rather than meeting it cold from macOS.
-ask_banners
 
 # ---------- Step 1: Homebrew ----------
 
@@ -424,6 +457,20 @@ step_done "Node.js, Git and jq are installed"
 
 # ---------- Step 3: Claude Code ----------
 
+if [[ "$HARNESS" == codex ]]; then
+  step_begin "Codex (the agent)" \
+    "installing the agent that does the rest of the setup and that you will talk to afterwards" \
+    "the Codex command, from Homebrew's reviewed build" \
+    "your files; installing it does not sign you in to anything or read anything" \
+    "brew uninstall --cask codex"
+  if command -v codex >/dev/null 2>&1; then
+    echo "    already installed: $(codex --version 2>/dev/null | head -1)"
+  else
+    echo "    installing via Homebrew cask..."
+    run brew install --cask codex
+  fi
+  step_done "Codex is installed; nothing is signed in yet"
+else
 step_begin "Claude Code (the agent)" \
   "installing the agent that does the rest of the setup and that you will talk to afterwards" \
   "the Claude Code app, from Homebrew's reviewed and signed build" \
@@ -436,6 +483,7 @@ else
   run brew install --cask claude-code
 fi
 step_done "Claude Code is installed; nothing is signed in yet"
+fi
 
 # ---------- Step 4: Fetch the install skill ----------
 #
@@ -483,7 +531,11 @@ echo ""
 echo "    Homebrew      $(command -v brew >/dev/null 2>&1 && echo ok || echo MISSING)"
 echo "    Node.js       $(command -v node >/dev/null 2>&1 && node --version || echo MISSING)"
 echo "    Git           $(command -v git  >/dev/null 2>&1 && echo ok || echo MISSING)"
+if [[ "$HARNESS" == codex ]]; then
+echo "    Codex         $(command -v codex >/dev/null 2>&1 && echo ok || echo MISSING)"
+else
 echo "    Claude Code   $(command -v claude >/dev/null 2>&1 && echo ok || echo MISSING)"
+fi
 echo ""
 echo "  Everything else is done by your agent, which can"
 echo "  see what actually happens on this machine and ask"
@@ -506,9 +558,11 @@ if [[ "$NO_LAUNCH" -eq 1 || "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-if ! command -v claude >/dev/null 2>&1; then
+AGENT_BIN=claude; AGENT_NAME="Claude Code"
+[[ "$HARNESS" == codex ]] && { AGENT_BIN=codex; AGENT_NAME="Codex"; }
+if ! command -v "$AGENT_BIN" >/dev/null 2>&1; then
   echo ""
-  echo "  Claude Code is installed but not on this shell's PATH yet."
+  echo "  $AGENT_NAME is installed but not on this shell's PATH yet."
   echo "  Open a NEW terminal window and run:"
   echo ""
   echo "    $(handoff_cmd)"
@@ -524,4 +578,6 @@ fi
 # to manually install").
 START_DIR="$(start_dir)"
 mkdir -p "$START_DIR" && cd "$START_DIR" || echo "  Could not open $START_DIR, so your agent opens here instead."
+# shellcheck disable=SC2046  # two flags and their values, split on purpose
+[[ "$HARNESS" == codex ]] && exec codex $(codex_access) "$(handoff_prompt)"
 exec claude --permission-mode "$(freedom_mode)" "$(handoff_prompt)"

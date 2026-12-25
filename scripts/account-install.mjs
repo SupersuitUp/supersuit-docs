@@ -7,6 +7,7 @@
 //   node account-install.mjs --switch   also move a Mac that gets Supersuit from GitHub today
 //   node account-install.mjs --no-sign-in   stop instead of signing in (the unattended move in an update)
 //   node account-install.mjs --codex    prints the one line: Supersuit runs in Claude Code
+//   node account-install.mjs --codex-chief   on a computer with only Codex: sign in, then put Supersuit in Codex
 //   node account-install.mjs headers    the marketplace's headersHelper (Claude Code runs this)
 //
 // Design: "Installing Freedom without GitHub" (2026-10-14) and superproject install-without-github,
@@ -373,6 +374,17 @@ function refuseLinksOut(root) {
   walk(base);
 }
 
+/** Put `next` where `dir` is. The old folder is set aside first and comes back when the move fails, so there is always one.
+ *  supersuit-codex.mjs has the same function: this file is downloaded alone, so it imports nothing of Supersuit's. */
+export function swapFolder(next, dir) {
+  const old = `${dir}.old-${process.pid}`;
+  rmSync(old, { recursive: true, force: true });
+  if (existsSync(dir)) renameSync(dir, old);
+  try { renameSync(next, dir); }
+  catch (e) { if (existsSync(old)) renameSync(old, dir); throw e; }
+  try { rmSync(old, { recursive: true, force: true }); } catch { /* the new one is in place; a leftover old folder undoes nothing */ }
+}
+
 /**
  * Put the newest release in ~/.supersuit/codex-source. The folder changes only after the checksum,
  * the manifest version and the marketplace file all pass. -> { dir, version, changed }.
@@ -403,13 +415,51 @@ export async function installCodexSource({ home: h = home(), token, portal = POR
     const inZip = readJson(join(tmp, ".claude-plugin", "plugin.json"))?.version;
     if (inZip !== version) throw new Error(`the release says it is ${inZip}, and the catalog says ${version}`);
     writeFileSync(join(tmp, ".source-version"), `${version}\n`);
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(tmp, dir);
+    swapFolder(tmp, dir);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
     rmSync(zipFile, { force: true });
   }
   return { dir, version, changed: true };
+}
+
+/** What a member with Codex as the only program does without. From scripts/harness-eval (its claude-only outcome) and
+ *  supersuit-chief.mjs (the recurrents Codex cannot limit). The installer prints it last, as it promised at the start. */
+export const ONLY_IN_CLAUDE = Object.freeze([
+  "Timed work that may use only some tools",
+  "The Claude app's own list of supersessions",
+  "Claude in Chrome",
+]);
+
+/**
+ * Supersuit on a new computer whose owner has only Codex (supersuit-dev#7993): sign in, download the release into the
+ * folder Codex installs from, then the ONE switch (supersuit-chief.mjs), which puts Supersuit in Codex, sees a guard work
+ * there, and only then makes Codex the chief. The release's own files do the work, so this file adds no second way.
+ * The chiefHarness flag goes on for this computer alone. A computer whose Claude Code has Supersuit is refused.
+ */
+export async function installCodexChief({ home: h = home(), noSignIn = false, run = spawnSync, login = signIn, token = idToken, download = installCodexSource, tell = say, claude: claudeAt = claudeDir() } = {}) {
+  const inClaude = readJson(join(claudeAt, "plugins", "installed_plugins.json"))?.plugins?.["supersuit@supersuit"]?.length;
+  if (inClaude) throw new Error("Claude Code on this computer already has Supersuit. To move to Codex, run: supersuit chief codex");
+  const v = run("codex", ["--version"], { encoding: "utf8", timeout: 20_000 });
+  if (v.error || v.status !== 0) throw new Error("Codex is not installed (`codex --version` did not run)");
+  if (run("codex", ["login", "status"], { encoding: "utf8", timeout: 20_000 }).status !== 0) throw new Error("Codex is not signed in; run `codex login`, then run this again");
+  if (!readJson(join(h, ".supersuit", "auth.json"))?.refreshToken) {
+    if (noSignIn) throw new Error("not signed in to Supersuit; nothing was changed");
+    tell(`Signed in as ${await login()}`);
+  } else tell("Already signed in to Supersuit");
+  const got = await download({ home: h, token: await token() });
+  tell(`Supersuit ${got.version} downloaded from your Supersuit account`);
+  const lib = (file, ...args) => run(process.execPath, [join(got.dir, ".agents", "lib", file), ...args], { encoding: "utf8", timeout: 600_000 });
+  const last = (r) => `${r.stdout || ""}${r.stderr || ""}`.trim().split("\n").pop();
+  const on = lib("supersuit-feature-flags.mjs", "on", "chiefHarness");
+  if (on.status !== 0) throw new Error(`Codex could not be switched on for this computer: ${last(on)}`);
+  tell("Putting Supersuit in Codex. This plays one short test there.");
+  const moved = lib("supersuit-chief.mjs", "codex");
+  if (moved.status !== 0) throw new Error(last(moved));
+  tell(last(moved));
+  tell("These parts work only in Claude Code for now:");
+  for (const part of ONLY_IN_CLAUDE) tell(`  - ${part}`);
+  return 0;
 }
 
 // Inline, not supersuit-is-main.mjs: a fresh Mac downloads this file alone (see the header), so it
@@ -434,7 +484,9 @@ if (isMain) {
     process.exitCode = line ? 0 : 1;
   } else {
     try {
-      if (args.includes("--codex")) {
+      if (args.includes("--codex-chief")) {
+        process.exitCode = await installCodexChief({ noSignIn: args.includes("--no-sign-in") });
+      } else if (args.includes("--codex")) {
         say(`${ORCHESTRATOR_LINE} Install Claude Code, then run: node account-install.mjs`);
         process.exitCode = 1;
       } else {
