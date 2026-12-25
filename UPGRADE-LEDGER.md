@@ -87,4 +87,4 @@ Newest last.
 ### → v9.18.0 (A window when you run out of usage, fixed messages approved once, and steadier catch-up)
 ### → v9.19.0 (Catch-up asks clearer questions and holds back more private things, and every text links its page)
 ### → v9.20.0 (Your memos are transcribed on your own computer, catch-up asks you less, and supersessions keep their names)
-### → v9.21.0 (Christmas Eve edition: your yes counts the first time, and Pluma works better on Windows)
+### → v9.21.0 (Christmas edition: your yes counts the first time, and Pluma works better on Windows)
