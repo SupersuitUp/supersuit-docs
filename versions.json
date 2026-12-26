@@ -1,6 +1,6 @@
 {
   "about": "Publish time of every Freedom release, read by installs to decide whether an update is forced or required. `critical` names releases every install must have before it continues; `updateCeiling` is how many releases behind stops Freedom (5 when absent). Written by scripts/release.sh from the ledger's Critical: and Update-Ceiling: trailers; never hand-edit.",
-  "latest": "v9.21.0",
+  "latest": "v9.21.1",
   "publishedAt": {
     "v4.304.0": "2026-09-17T20:37:43.000Z",
     "v4.303.0": "2026-09-17T00:00:00.000Z",
@@ -713,7 +713,8 @@
     "v9.18.0": "2026-12-19T06:38:48.338Z",
     "v9.19.0": "2026-12-20T18:17:52.348Z",
     "v9.20.0": "2026-12-22T21:17:35.731Z",
-    "v9.21.0": "2026-12-25T20:07:55.866Z"
+    "v9.21.0": "2026-12-25T20:07:55.866Z",
+    "v9.21.1": "2026-12-26T03:21:04.834Z"
   },
   "critical": {}
 }

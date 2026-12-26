@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.21.0**
+**Latest version: v9.21.1**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -88,3 +88,4 @@ Newest last.
 ### → v9.19.0 (Catch-up asks clearer questions and holds back more private things, and every text links its page)
 ### → v9.20.0 (Your memos are transcribed on your own computer, catch-up asks you less, and supersessions keep their names)
 ### → v9.21.0 (Christmas edition: your yes counts the first time, and Pluma works better on Windows)
+### → v9.21.1 (WhatsApp refreshes again after the last update)
