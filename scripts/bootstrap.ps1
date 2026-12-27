@@ -245,23 +245,45 @@ function Stop-WingetBlocked([string]$detail) {
 # PowerShell 5.1 workaround for an ExitCode that otherwise comes back empty.
 # -Optional (Claude Code, which has a fallback, and Claude Desktop, which is never fatal): a block
 # returns "blocked" instead of stopping the run.
+# ANOTHER INSTALL IS RUNNING (supersuit-dev#8310). Windows Installer runs one install at a time. While
+# an update or a second installer holds it, winget answers "Another installation is already in
+# progress. Try again later.": its own code 0x8A150102 (APPINSTALLER_CLI_ERROR_INSTALL_INSTALL_IN_PROGRESS,
+# -1978334974 as the Int32 ExitCode reads it), or Windows Installer's 1618 (ERROR_INSTALL_ALREADY_RUNNING).
+# That is temporary, and the run used to stop on it ("Python did not install"). So on those two codes
+# only: say so in one line, wait, and try again, for up to 10 minutes. Every other code is returned as before.
+$WingetBusyCodes = @(1618, -1978334974)
+$WingetBusyWaitSeconds = 30
+$WingetBusyMaxSeconds = 600
 function Invoke-Winget([string[]]$wingetArgs, [switch]$Optional) {
   if (Test-WingetBlocked) { if ($Optional) { return "blocked" }; Stop-WingetBlocked "winget $($wingetArgs -join ' ')" }
   $exe = (Get-Command winget -ErrorAction Stop).Source
-  try {
-    $p = Start-Process -FilePath $exe -ArgumentList $wingetArgs -NoNewWindow -PassThru
-  } catch {
-    if (Test-AccessDenied $_) {
-      $script:WingetBlocked = $true
-      Log "winget blocked (Start-Process): $($_.Exception.Message)"
-      if ($Optional) { return "blocked" }
-      Stop-WingetBlocked "Start-Process winget: $($_.Exception.Message)"
+  $waited = 0
+  while ($true) {
+    try {
+      $p = Start-Process -FilePath $exe -ArgumentList $wingetArgs -NoNewWindow -PassThru
+    } catch {
+      if (Test-AccessDenied $_) {
+        $script:WingetBlocked = $true
+        Log "winget blocked (Start-Process): $($_.Exception.Message)"
+        if ($Optional) { return "blocked" }
+        Stop-WingetBlocked "Start-Process winget: $($_.Exception.Message)"
+      }
+      throw
     }
-    throw
+    $null = $p.Handle
+    $p.WaitForExit()
+    if ($WingetBusyCodes -notcontains $p.ExitCode) { return $p.ExitCode }
+    $code = $p.ExitCode
+    if ($waited -ge $WingetBusyMaxSeconds) {
+      Log "winget $($wingetArgs -join ' '): another install was still running after $waited seconds (exit $code)"
+      if ($Optional) { return $code }
+      Fail "Windows was still finishing another install after $([int]($waited / 60)) minutes, so this one could not start. Let that install finish (a Windows update, or another installer that is open), then run this script again."
+    }
+    Write-Host "    Windows is finishing another install. Waiting for it."
+    Log "winget $($wingetArgs -join ' '): another install is in progress (exit $code); trying again in $WingetBusyWaitSeconds seconds"
+    Start-Sleep -Seconds $WingetBusyWaitSeconds
+    $waited += $WingetBusyWaitSeconds
   }
-  $null = $p.Handle
-  $p.WaitForExit()
-  return $p.ExitCode
 }
 
 function Winget-Install([string]$id, [string]$label) {

@@ -29,8 +29,8 @@
 // The token code below repeats supersuit-auth.mjs's idToken on purpose (a third copy, the analytics
 // sender holds the second): this file must run with nothing else on disk. Change the token shape in
 // all three, and run tests/account-install.test.mjs, tests/plugin-headers.test.mjs.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, chmodSync, realpathSync, rmSync, readdirSync, lstatSync, readlinkSync, renameSync } from "node:fs";
-import { join, dirname, resolve, sep, win32 } from "node:path";
+import { accessSync, constants, statSync, readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, chmodSync, realpathSync, rmSync, readdirSync, lstatSync, readlinkSync, renameSync } from "node:fs";
+import { join, dirname, resolve, sep, posix, win32 } from "node:path";
 import { homedir, hostname } from "node:os";
 import { spawnSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -52,7 +52,7 @@ const stateDir = () => join(home(), ".supersuit");
 const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(home(), ".claude");
 // Its own copy of supersuit-json-file.mjs's readJsonOrNull: an import of ours breaks this file everywhere it runs alone
 // (supersuit-dev#7284; tests/files-that-run-alone.test.mjs starts it in an empty folder).
-const readJson = (f) => { try { return JSON.parse(readFileSync(f, "utf8")); } catch { return null; } };
+const readJson = (f) => { try { return JSON.parse(readFileSync(f, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } };
 
 // ── pure decisions, tested ─────────────────────────────────────────────────────────────────────
 
@@ -249,6 +249,22 @@ async function registerDeclared() {
   return knownSupersuit()?.account === true;
 }
 
+/**
+ * Its own copy of listClaudeCode in supersuit-chiefs.mjs. The person put Supersuit in Claude Code, and the record of chief agent
+ * harnesses (~/.supersuit/state/chiefs.json) lists only Codex: Claude Code is a chief beside it, and an earlier `supersuit chief
+ * remove claude` is over. The default does not move. No record, or one that this file cannot read, is left as it is.
+ */
+export function listClaudeCode({ home: h = home() } = {}) {
+  const file = join(h, ".supersuit", "state", "chiefs.json"), r = readJson(file);
+  if (r?.version !== 1 || !r.chiefs || typeof r.chiefs !== "object" || Array.isArray(r.chiefs) || r.chiefs["claude-code"]) return false;
+  const { "claude-code": _ended, ...left } = r.left ?? {};
+  const chiefs = { ...r.chiefs, "claude-code": { since: new Date().toISOString(), guardSeen: null, program: null, version: null, finished: true } };
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ version: 1, chiefs, ...(Object.keys(left).length ? { left } : {}) }, null, 2)}\n`);
+  renameSync(tmp, file);
+  return true;
+}
+
 async function install({ check, switchFromGithub, noSignIn }) {
   const v = claude(["--version"]);
   if (v.code !== 0) throw new Error("Claude Code is not installed (`claude --version` did not run)");
@@ -317,6 +333,9 @@ async function install({ check, switchFromGithub, noSignIn }) {
     throw e;
   }
   say(`Supersuit ${ver} installed from your Supersuit account. Updates come the same way.`);
+  let listed = false;
+  try { listed = listClaudeCode(); } catch (e) { say(`The record of your chief agent harnesses could not be written (${e.message}). To add Claude Code to it, run: supersuit chief claude`); }
+  if (listed) say("Claude Code is a chief agent harness on this computer now, beside Codex. Your default harness did not move.");
   if (primeResolver(supersuitInstallPath())) say("Its skills can run in this session: ~/.supersuit/bin/supersuit-lib is in place");
   else say("Run /reload-plugins (or open a new Claude Code session) before using a skill: ~/.supersuit/bin/supersuit-lib is not in place yet");
   return 0;
@@ -432,17 +451,69 @@ export const ONLY_IN_CLAUDE = Object.freeze([
 ]);
 
 /**
- * Supersuit on a new computer whose owner has only Codex (supersuit-dev#7993): sign in, download the release into the
- * folder Codex installs from, then the ONE switch (supersuit-chief.mjs), which puts Supersuit in Codex, sees a guard work
- * there, and only then makes Codex the chief. The release's own files do the work, so this file adds no second way.
- * The chiefHarness flag goes on for this computer alone. A computer whose Claude Code has Supersuit is refused.
+ * How the downloaded release makes Codex the default, from the text of its supersuit-chief.mjs: its arguments, or null when
+ * it cannot on a new computer. This file is published on its own, so the release can be older than it: the first one
+ * this setup worked with (2026-12-25) has no `--default`, and plain `codex` moves the default there. One from before that
+ * needs a workspace, which is not here yet.
  */
-export async function installCodexChief({ home: h = home(), noSignIn = false, run = spawnSync, login = signIn, token = idToken, download = installCodexSource, tell = say, claude: claudeAt = claudeDir() } = {}) {
-  const inClaude = readJson(join(claudeAt, "plugins", "installed_plugins.json"))?.plugins?.["supersuit@supersuit"]?.length;
-  if (inClaude) throw new Error("Claude Code on this computer already has Supersuit. To move to Codex, run: supersuit chief codex");
-  const v = run("codex", ["--version"], { encoding: "utf8", timeout: 20_000 });
+const chiefArgs = (text) => (text.includes("--default") ? ["codex", "--default"] : text.includes("NO_WORKSPACE") ? ["codex"] : null);
+
+const isProgram = (platform) => (f) => {
+  try { if (!statSync(f).isFile()) return false; if (platform !== "win32") accessSync(f, constants.X_OK); return true; }
+  catch { return platform === "win32" && /[\\/]WindowsApps[\\/][^\\/]+$/i.test(f) && Boolean(lstatSync(f, { throwIfNoEntry: false })); }
+};
+/**
+ * Its own copy of codexCommand in supersuit-codex.mjs, for `--codex-chief`: the Codex to start, as [command, ...arguments]. A plain
+ * "codex" does not start on Windows after `npm install -g @openai/codex`, which puts codex.cmd on the PATH: node starts no batch
+ * file. The release that this file downloads starts Codex by the same rule. tests/codex-cmd-shim-windows.test.mjs holds them equal.
+ */
+export function codexProgram({ env = process.env, home: h = home(), platform = process.platform, node = process.execPath, isFile = isProgram(platform) } = {}) {
+  const named = String(env.SUPERSUIT_CODEX_BIN ?? env.FREEDOM_CODEX_BIN ?? "").trim(), own = String(env.CODEX_MANAGED_PACKAGE_ROOT ?? "").trim(), win = platform === "win32", P = win ? win32 : posix;
+  if (named) return [named];
+  if (own && isFile(P.join(own, "bin", "codex.js"))) return [node, P.join(own, "bin", "codex.js")];
+  const exts = win ? [...String(env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase()), ""] : [""];
+  const inDirs = (dirs) => dirs.filter(Boolean).flatMap((d) => exts.map((e) => P.join(d, `codex${e}`))).find(isFile);
+  const onPath = inDirs(String(env[Object.keys(env).find((k) => (win ? k.toUpperCase() : k) === "PATH")] ?? "").split(win ? ";" : ":").map((d) => d.trim().replace(/^"(.*)"$/, "$1")));
+  const found = onPath ?? inDirs(win ? [env.LOCALAPPDATA && P.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links"), env.ProgramFiles && P.join(env.ProgramFiles, "WinGet", "Links")]
+    : ["/opt/homebrew/bin", "/usr/local/bin", P.join(h, ".local", "bin")]);
+  if (found && win && /\.(cmd|bat)$/i.test(found)) {
+    const js = P.join(P.dirname(found), "node_modules", "@openai", "codex", "bin", "codex.js");
+    if (isFile(js)) return [node, js];
+  }
+  if (found) return [onPath ? "codex" : found];
+  // The Codex inside the ChatGPT app is the last one. With none, the plain name, which then does not start.
+  const app = "ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+  return [(platform === "darwin" && [P.join("/Applications", app), P.join(h, "Applications", app)].find(isFile)) || "codex"];
+}
+
+/** Its own copy of claudeProgram in supersuit-chief-program.mjs, as a yes or no: is the program of Claude Code found here? */
+function claudeFound({ home: h, claudeAt, env }) {
+  if (env.FREEDOM_CLAUDE_BIN) return existsSync(env.FREEDOM_CLAUDE_BIN);
+  const bin = join(h, ".local", "bin"), nvm = join(h, ".nvm", "versions", "node"), versions = existsSync(nvm) ? readdirSync(nvm).map((v) => join(nvm, v, "bin")) : [];
+  return [bin, "/opt/homebrew/bin", "/usr/local/bin", join(claudeAt, "local"), ...versions, ...String(env.PATH ?? env.Path ?? "").split(process.platform === "win32" ? ";" : ":")]
+    .filter(Boolean).some((d) => ["claude", "claude.exe", "claude.cmd"].some((f) => existsSync(join(d, f)))) || existsSync(join(h, ".supersuit", "bin", "claude-current"));
+}
+
+/**
+ * Supersuit on a new computer whose owner has only Codex (supersuit-dev#7993): sign in, download the release into the
+ * folder Codex installs from, then the ONE command (supersuit-chief.mjs), which puts Supersuit in Codex, sees a guard work
+ * there, and only then makes Codex the default harness. The release's own files do the work, so this file adds no second
+ * way. The chiefHarness flag goes on for this computer alone. A computer whose Claude Code has Supersuit is refused, but not
+ * when the person took Claude Code off (`supersuit chief remove claude`; "left" in ~/.supersuit/state/chiefs.json).
+ */
+export async function installCodexChief({ home: h = home(), noSignIn = false, run = spawnSync, login = signIn, token = idToken, download = installCodexSource, tell = say, claude: claudeAt = claudeDir(), env = process.env, codex = codexProgram({ env, home: h }) } = {}) {
+  const record = readJson(join(h, ".supersuit", "state", "chiefs.json"));
+  const inClaude = !record?.left?.["claude-code"] && readJson(join(claudeAt, "plugins", "installed_plugins.json"))?.plugins?.["supersuit@supersuit"]?.length;
+  const settings = () => readJson(join(h, ".supersuit", "config.json"));
+  // Both chiefs, and no program of Claude Code. It can also be off the PATH, so the person says which it is.
+  if (inClaude && record?.chiefs?.codex && !claudeFound({ home: h, claudeAt, env })) {
+    throw new Error(`Claude Code on this computer already has Supersuit, so nothing was changed. Supersuit cannot find the program of Claude Code, \`claude\`, on this computer. If you do not use Claude Code any more, run: ${String(settings()?.harness ?? "").trim() === "codex" && record.chiefs.codex.guardSeen && record.chiefs.codex.finished !== false ? "" : "supersuit chief codex --default. Then run: "}supersuit chief remove claude`);
+  }
+  if (inClaude) throw new Error(`Claude Code on this computer already has Supersuit, so nothing was changed. ${settings()?.chiefHarness === true ? "To make Codex the default harness, run: supersuit chief codex --default" : "To see your chief agent harnesses, run: supersuit chief"}`);
+  const [program, ...first] = codex, ask = (...args) => run(program, [...first, ...args], { encoding: "utf8", timeout: 20_000 });
+  const v = ask("--version");
   if (v.error || v.status !== 0) throw new Error("Codex is not installed (`codex --version` did not run)");
-  if (run("codex", ["login", "status"], { encoding: "utf8", timeout: 20_000 }).status !== 0) throw new Error("Codex is not signed in; run `codex login`, then run this again");
+  if (ask("login", "status").status !== 0) throw new Error("Codex is not signed in; run `codex login`, then run this again");
   if (!readJson(join(h, ".supersuit", "auth.json"))?.refreshToken) {
     if (noSignIn) throw new Error("not signed in to Supersuit; nothing was changed");
     tell(`Signed in as ${await login()}`);
@@ -450,12 +521,19 @@ export async function installCodexChief({ home: h = home(), noSignIn = false, ru
   const got = await download({ home: h, token: await token() });
   tell(`Supersuit ${got.version} downloaded from your Supersuit account`);
   const lib = (file, ...args) => run(process.execPath, [join(got.dir, ".agents", "lib", file), ...args], { encoding: "utf8", timeout: 600_000 });
-  const last = (r) => `${r.stdout || ""}${r.stderr || ""}`.trim().split("\n").pop();
+  // The answer is on the first stream. The other one can hold a line about the test session.
+  const last = (r) => ((r.stdout || "").trim() || (r.stderr || "").trim()).split("\n").pop();
+  const again = "To go on, run this setup again.";
+  let args = null;
+  try { args = chiefArgs(readFileSync(join(got.dir, ".agents", "lib", "supersuit-chief.mjs"), "utf8")); } catch { /* a release from before the command */ }
+  if (!args) throw new Error(`This release of Supersuit (${got.version}) cannot run in Codex on a new computer. Nothing was changed in Codex. When a newer release is out, run this setup again.`);
   const on = lib("supersuit-feature-flags.mjs", "on", "chiefHarness");
   if (on.status !== 0) throw new Error(`Codex could not be switched on for this computer: ${last(on)}`);
   tell("Putting Supersuit in Codex. This plays one short test there.");
-  const moved = lib("supersuit-chief.mjs", "codex");
-  if (moved.status !== 0) throw new Error(last(moved));
+  const moved = lib("supersuit-chief.mjs", ...args);
+  // The message can name the `supersuit` command, which a new computer may not have yet.
+  if (moved.status !== 0) throw new Error(`${last(moved).replace(/\.?$/, ".")} ${again}`);
+  if (String(settings()?.harness ?? "").trim() !== "codex") throw new Error(`Supersuit is in Codex, but Codex is not the default harness yet. ${again}`);
   tell(last(moved));
   tell("These parts work only in Claude Code for now:");
   for (const part of ONLY_IN_CLAUDE) tell(`  - ${part}`);
