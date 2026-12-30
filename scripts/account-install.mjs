@@ -250,19 +250,41 @@ async function registerDeclared() {
 }
 
 /**
+ * The one lock for an update of Codex and for `supersuit chief` (codexUpdateLock in supersuit-codex.mjs), on the same file and in words of
+ * its own. -> a release function, or null when another one has it. One that a program left there when it died is not taken over here: the
+ * next update or command does that, with its care for two at the same moment. Throws when the lock cannot be written.
+ */
+function chiefLock(h) {
+  const file = join(h, ".supersuit", "state", "codex-update.lock"), nonce = `${process.pid}-${Math.random().toString(36).slice(2)}`;
+  try { writeFileSync(file, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), nonce }), { flag: "wx" }); }
+  catch (e) { if (e?.code === "EEXIST") return null; throw e; }
+  return () => { if (readJson(file)?.nonce === nonce) rmSync(file, { force: true }); };
+}
+
+/**
  * Its own copy of listClaudeCode in supersuit-chiefs.mjs. The person put Supersuit in Claude Code, and the record of chief agent
  * harnesses (~/.supersuit/state/chiefs.json) lists only Codex: Claude Code is a chief beside it, and an earlier `supersuit chief
  * remove claude` is over. The default does not move. No record, or one that this file cannot read, is left as it is.
+ * The record is read again under the lock, and one that took Claude Code off meanwhile is left as it is too.
+ * -> "listed", "busy" (an update or a command has the lock), or null: nothing to write.
  */
 export function listClaudeCode({ home: h = home() } = {}) {
-  const file = join(h, ".supersuit", "state", "chiefs.json"), r = readJson(file);
-  if (r?.version !== 1 || !r.chiefs || typeof r.chiefs !== "object" || Array.isArray(r.chiefs) || r.chiefs["claude-code"]) return false;
-  const { "claude-code": _ended, ...left } = r.left ?? {};
-  const chiefs = { ...r.chiefs, "claude-code": { since: new Date().toISOString(), guardSeen: null, program: null, version: null, finished: true } };
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ version: 1, chiefs, ...(Object.keys(left).length ? { left } : {}) }, null, 2)}\n`);
-  renameSync(tmp, file);
-  return true;
+  const file = join(h, ".supersuit", "state", "chiefs.json");
+  const codexAlone = () => { const r = readJson(file); return r?.version === 1 && r.chiefs && typeof r.chiefs === "object" && !Array.isArray(r.chiefs) && !r.chiefs["claude-code"] ? r : null; };
+  const was = codexAlone();
+  if (!was) return null;
+  const release = chiefLock(h);
+  if (!release) return "busy";
+  try {
+    const r = codexAlone();
+    if (!r || r.left?.["claude-code"] !== was.left?.["claude-code"]) return null;
+    const { "claude-code": _ended, ...left } = r.left ?? {};
+    const chiefs = { ...r.chiefs, "claude-code": { since: new Date().toISOString(), guardSeen: null, program: null, version: null, finished: true } };
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, chiefs, ...(Object.keys(left).length ? { left } : {}) }, null, 2)}\n`);
+    renameSync(tmp, file);
+    return "listed";
+  } finally { release(); }
 }
 
 async function install({ check, switchFromGithub, noSignIn }) {
@@ -333,9 +355,10 @@ async function install({ check, switchFromGithub, noSignIn }) {
     throw e;
   }
   say(`Supersuit ${ver} installed from your Supersuit account. Updates come the same way.`);
-  let listed = false;
+  let listed = null;
   try { listed = listClaudeCode(); } catch (e) { say(`The record of your chief agent harnesses could not be written (${e.message}). To add Claude Code to it, run: supersuit chief claude`); }
-  if (listed) say("Claude Code is a chief agent harness on this computer now, beside Codex. Your default harness did not move.");
+  if (listed === "listed") say("Claude Code is a chief agent harness on this computer now, beside Codex. Your default harness did not move.");
+  if (listed === "busy") say("Supersuit is in Claude Code now, but the record of your chief agent harnesses did not change, because an update of Codex or a `supersuit chief` command has its lock. In a few minutes, run: supersuit chief claude");
   if (primeResolver(supersuitInstallPath())) say("Its skills can run in this session: ~/.supersuit/bin/supersuit-lib is in place");
   else say("Run /reload-plugins (or open a new Claude Code session) before using a skill: ~/.supersuit/bin/supersuit-lib is not in place yet");
   return 0;
@@ -406,9 +429,10 @@ export function swapFolder(next, dir) {
 
 /**
  * Put the newest release in ~/.supersuit/codex-source. The folder changes only after the checksum,
- * the manifest version and the marketplace file all pass. -> { dir, version, changed }.
+ * the manifest version and the marketplace file all pass. `again`: get it also when that release is there already, for a caller that
+ * must know what is in the folder. -> { dir, version, changed }: `changed` is false for the same release.
  */
-export async function installCodexSource({ home: h = home(), token, portal = PORTAL, fetchImpl = fetch, run = spawnSync, platform = process.platform } = {}) {
+export async function installCodexSource({ home: h = home(), token, portal = PORTAL, fetchImpl = fetch, run = spawnSync, platform = process.platform, again = false } = {}) {
   if (platform === "win32") throw new Error("this install path is for a Mac");
   if (!token) throw new Error("not signed in to Supersuit");
   const r = await fetchImpl(`${portal}/api/plugin/marketplace.json`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
@@ -417,7 +441,8 @@ export async function installCodexSource({ home: h = home(), token, portal = POR
   const dir = join(h, ".supersuit", "codex-source");
   let have = null;
   try { have = readFileSync(join(dir, ".source-version"), "utf8").trim(); } catch { /* no copy yet */ }
-  if (have === version && existsSync(join(dir, ".claude-plugin", "marketplace.json"))) return { dir, version, changed: false };
+  const same = have === version && existsSync(join(dir, ".claude-plugin", "marketplace.json"));
+  if (same && !again) return { dir, version, changed: false };
 
   const zip = await downloadZip(url, token, fetchImpl);
   if (createHash("sha256").update(zip).digest("hex") !== sha256) throw new Error("the download does not match the release's checksum, so nothing was changed");
@@ -439,7 +464,7 @@ export async function installCodexSource({ home: h = home(), token, portal = POR
     rmSync(tmp, { recursive: true, force: true });
     rmSync(zipFile, { force: true });
   }
-  return { dir, version, changed: true };
+  return { dir, version, changed: !same };
 }
 
 /** What a member with Codex as the only program does without. From scripts/harness-eval (its claude-only outcome) and

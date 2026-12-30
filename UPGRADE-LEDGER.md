@@ -4,7 +4,7 @@ description: The public version index for Freedom. Every installed workspace pol
 
 # Freedom version index
 
-**Latest version: v9.22.0**
+**Latest version: v9.23.0**
 
 This file is public on purpose, it is deliberately thin, and its FORMAT IS FROZEN.
 
@@ -90,3 +90,4 @@ Newest last.
 ### → v9.21.0 (Christmas edition: your yes counts the first time, and Pluma works better on Windows)
 ### → v9.21.1 (WhatsApp refreshes again after the last update)
 ### → v9.22.0 (Your calls are turned into words on your own computer, and what you approve gets done)
+### → v9.23.0 (A second set of eyes on Pluma's work, and a lot of fixes)
