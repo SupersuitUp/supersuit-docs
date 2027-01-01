@@ -17,10 +17,11 @@
 #   .\bootstrap.ps1 -DryRun          print what would happen, change nothing
 #   .\bootstrap.ps1 -NoLaunch        stop before the handoff
 #   .\bootstrap.ps1 -PrintHandoff    show the handoff command and exit
+#   .\bootstrap.ps1 -AllowAdministrator   go on in an Administrator window (an automated run with no other kind)
 #
 # Written for Windows PowerShell 5.1, which every Windows 10 and 11 machine has; nothing here
 # needs PowerShell 7. windows-port superproject, 2026-10-10.
-param([switch]$DryRun, [switch]$NoLaunch, [switch]$PrintHandoff)
+param([switch]$DryRun, [switch]$NoLaunch, [switch]$PrintHandoff, [switch]$AllowAdministrator)
 
 $ErrorActionPreference = "Stop"
 
@@ -59,6 +60,63 @@ function Supersuit-Config {
   return (Join-Path $dir "config.json")
 }
 
+# HOW MUCH PLUMA MAY DO (supersuit-dev#8590). The same question, in the same words, as bootstrap.sh: asked once, on a new PC,
+# before anything is installed. No answer is the safety check. A PC that is already set up is not asked and keeps what it has.
+function Test-SetUpBefore {
+  $h = if ($env:FREEDOM_HOME) { $env:FREEDOM_HOME } else { $HOME }
+  foreach ($d in @(".supersuit", ".freedom")) {
+    if (Test-Path (Join-Path $h "$d\identity.md")) { return $true }
+    if (Test-Path (Join-Path $h "$d\state\full-update.json")) { return $true }
+  }
+  $s = Join-Path $h ".claude\settings.json"
+  if (Test-Path $s) { return [bool](Select-String -Path $s -Pattern '"defaultMode"\s*:\s*"bypassPermissions"' -Quiet) }
+  return $false
+}
+function Test-AccessRecorded {
+  $cfg = Supersuit-Config
+  if (-not (Test-Path $cfg)) { return $false }
+  return [bool](Select-String -Path $cfg -Pattern '"(access|permissionMode)"\s*:' -Quiet)
+}
+function Save-Access([string]$answer, [bool]$asked) {
+  $words = "Works with a safety check"; $mode = "auto"
+  if ($answer -eq "1") { $words = "Works freely"; $mode = "bypassPermissions" }
+  if ($answer -eq "3") { $words = "Starts small" }
+  $f = Supersuit-Config
+  New-Item -ItemType Directory -Force -Path (Split-Path $f) | Out-Null
+  $c = $null
+  if (Test-Path $f) { $c = Get-Content -Raw -Path $f | ConvertFrom-Json }
+  if (-not $c) { $c = New-Object PSObject }
+  $c | Add-Member -Force -NotePropertyName access -NotePropertyValue $words
+  $c | Add-Member -Force -NotePropertyName accessAsked -NotePropertyValue $asked
+  $c | Add-Member -Force -NotePropertyName permissionMode -NotePropertyValue $mode
+  # No byte order mark: Node's JSON.parse refuses one, and PowerShell 5.1's -Encoding UTF8 writes it.
+  [IO.File]::WriteAllText($f, ($c | ConvertTo-Json -Depth 20) + "`n", (New-Object Text.UTF8Encoding($false)))
+}
+function Ask-Access {
+  Write-Host ""
+  Write-Host "How much may Pluma do on this computer?"
+  Write-Host "You can change this at any time. Just tell Pluma."
+  Write-Host ""
+  Write-Host "  1  Pluma works freely  (recommended)"
+  Write-Host "     Pluma does the work without stopping at each step. This is the"
+  Write-Host "     fastest way. She is told to ask before she sends, spends or"
+  Write-Host "     deletes, but nothing else on the computer stops her."
+  Write-Host ""
+  Write-Host "  2  Pluma works with a safety check"
+  Write-Host "     A second check looks at each risky step and can stop it."
+  Write-Host "     Sometimes it stops a safe step too, and then Pluma asks."
+  Write-Host ""
+  Write-Host "  3  Pluma starts small"
+  Write-Host "     The safety check is on. Pluma works only with the files and notes"
+  Write-Host "     you give her. She does not ask for your mail, texts, browser or"
+  Write-Host "     screen until you want something that needs them."
+  Write-Host ""
+  $a = "$(Read-Host 'Type 1, 2 or 3. With no answer, Pluma uses the safety check')".Trim()
+  if (@("1", "2", "3") -notcontains $a) { $a = "2" }
+  Save-Access $a $true
+  Write-Host (@{ "1" = "Pluma works freely."; "2" = "Pluma works with a safety check."; "3" = "Pluma starts small." }[$a])
+}
+
 function Supersuit-Mode {
   $m = $env:FREEDOM_PERMISSION_MODE
   if (-not $m) {
@@ -68,6 +126,8 @@ function Supersuit-Mode {
       if ($hit) { $m = $hit.Matches[0].Groups[1].Value }
     }
   }
+  # A new PC nobody has answered for yet: the safety check, never the largest permission (supersuit-dev#8590).
+  if ((-not $m) -and (-not (Test-SetUpBefore)) -and (-not (Test-AccessRecorded))) { $m = "auto" }
   if (@("bypassPermissions", "acceptEdits", "auto", "default", "plan") -notcontains $m) { $m = "bypassPermissions" }
   return $m
 }
@@ -113,6 +173,37 @@ function Fail([string]$why) {
   Write-Host "    On a work PC, your company's device management can block installs too: then your IT has to"
   Write-Host "    allow them. If it is winget they block, this script says so and writes the request for you."
   Log "FAILED: $why"
+  exit 1
+}
+
+# A WINDOW OPENED AS ADMINISTRATOR (supersuit-dev#8989). winget refuses a per-user package there ("The requested operation
+# is not permitted from an administrator context on packages installed within the user scope"), so jq failed in winget's
+# own words and nothing said the window was the cause. Stop before anything is asked or installed, and say what to do.
+# A PC where EVERY window is elevated has no normal window to send anyone to, so it goes on: the built-in Administrator
+# account (its id ends in -500), Windows Sandbox's own account (-504), and a PC with User Account Control turned off.
+function Get-WindowFacts {
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $admin = (New-Object Security.Principal.WindowsPrincipal($me)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  $uac = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -ErrorAction SilentlyContinue).EnableLUA
+  return @{ Admin = $admin; Sid = "$($me.User.Value)"; Uac = $uac }
+}
+function Test-AdministratorWindow {
+  try { $f = Get-WindowFacts } catch { return $false }
+  if (-not $f.Admin) { return $false }
+  if ($f.Sid -match "-50[04]$") { return $false }
+  if ($f.Uac -eq 0) { return $false }
+  return $true
+}
+function Stop-AdministratorWindow {
+  Write-Host ""
+  Write-Host "    This PowerShell window was opened as Administrator. Supersuit installs for you, not for the whole PC,"
+  Write-Host "    and Windows refuses some of those installs from an Administrator window. Nothing was installed."
+  Write-Host ""
+  Write-Host "    1. Close this window."
+  Write-Host "    2. Click Start, type PowerShell, and press Enter. Do not choose 'Run as administrator'."
+  Write-Host "    3. Run this line:"
+  Write-Host "       powershell -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+  Log "stopped: opened as Administrator"
   exit 1
 }
 
@@ -301,7 +392,13 @@ if ($DryRun) { Write-Host "  DRY RUN: nothing will be installed or changed." }
 Write-Host "  A few installs, then your agent takes over."
 Write-Host "  Log: $LogFile"
 Write-Host "=================================================="
+if ((-not $AllowAdministrator) -and (Test-AdministratorWindow)) { Stop-AdministratorWindow }
 Log "=== bootstrap.ps1 run started (dry_run=$DryRun) ==="
+
+if ((-not $DryRun) -and (-not (Test-SetUpBefore)) -and (-not (Test-AccessRecorded))) {
+  try { if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) { Ask-Access } else { Save-Access "2" $false } }
+  catch { Log "access: could not record the answer ($_)" }
+}
 
 # A window opened before an earlier run (or this one's parent) carries a stale PATH, so read the
 # registry first: otherwise a second run reinstalls Claude Code it cannot see (CI, 2026-10-10).

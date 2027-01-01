@@ -260,12 +260,74 @@ run() { # run <command...> — executes, or narrates under --dry-run
 # re-bootstraps is not quietly put back on bypass by an installer that predates
 # their decision. The parse matches lib/supersuit-permission-mode.mjs exactly, and
 # test-setup-scripts.sh checks that rather than trusting it.
+# HOW MUCH PLUMA MAY DO (supersuit-dev#8590). Asked once, on a new Mac, before anything is installed: the mode is fixed
+# when a session starts, so Pluma cannot ask it in the session this script opens. No answer is the safety check. A Mac that
+# is already set up is not asked and nothing changes there. The words and the recorded values are the ones in
+# .agents/lib/supersuit-access.mjs, which this script cannot read; tests/access-question-8590.test.mjs holds them together.
+set_up_before() {
+  local h="${FREEDOM_HOME:-$HOME}" f
+  for f in .supersuit .freedom; do
+    [ -e "$h/$f/identity.md" ] || [ -e "$h/$f/state/full-update.json" ] && return 0
+  done
+  grep -q '"defaultMode"[[:space:]]*:[[:space:]]*"bypassPermissions"' "$h/.claude/settings.json" 2>/dev/null
+}
+access_recorded() { grep -Eq '"(access|permissionMode)"[[:space:]]*:' "${FREEDOM_HOME:-$HOME}/.supersuit/config.json" 2>/dev/null; }
+# record_access <1|2|3> <true|false: was a person asked>
+record_access() {
+  local words mode f="${FREEDOM_HOME:-$HOME}/.supersuit/config.json"
+  case "$1" in
+    1) words="Works freely"; mode=bypassPermissions ;;
+    3) words="Starts small"; mode=auto ;;
+    *) words="Works with a safety check"; mode=auto ;;
+  esac
+  mkdir -p "$(dirname "$f")" || return 1
+  if [ ! -s "$f" ]; then
+    printf '{\n  "access": "%s",\n  "accessAsked": %s,\n  "permissionMode": "%s"\n}\n' "$words" "$2" "$mode" > "$f"
+    return
+  fi
+  # A config an earlier, stopped install left: keep every other key in it. With no Node yet, the first update settles it.
+  command -v node >/dev/null 2>&1 || return 0
+  node -e 'const fs=require("fs"),[f,access,asked,permissionMode]=process.argv.slice(1);const c=JSON.parse(fs.readFileSync(f,"utf8"));fs.writeFileSync(f,JSON.stringify({...c,access,accessAsked:asked==="true",permissionMode},null,2)+"\n")' "$f" "$words" "$2" "$mode"
+}
+ask_access() {
+  local answer=""
+  echo ""
+  echo "How much may Pluma do on this computer?"
+  echo "You can change this at any time. Just tell Pluma."
+  echo ""
+  echo "  1  Pluma works freely  (recommended)"
+  echo "     Pluma does the work without stopping at each step. This is the"
+  echo "     fastest way. She is told to ask before she sends, spends or"
+  echo "     deletes, but nothing else on the computer stops her."
+  echo ""
+  echo "  2  Pluma works with a safety check"
+  echo "     A second check looks at each risky step and can stop it."
+  echo "     Sometimes it stops a safe step too, and then Pluma asks."
+  echo ""
+  echo "  3  Pluma starts small"
+  echo "     The safety check is on. Pluma works only with the files and notes"
+  echo "     you give her. She does not ask for your mail, texts, browser or"
+  echo "     screen until you want something that needs them."
+  echo ""
+  printf 'Type 1, 2 or 3. With no answer, Pluma uses the safety check: '
+  read -r answer || answer=""
+  answer="$(printf '%s' "$answer" | tr -d '[:space:]')"
+  case "$answer" in 1|2|3) ;; *) answer=2 ;; esac
+  record_access "$answer" true || return 0
+  case "$answer" in
+    1) echo "Pluma works freely." ;;
+    2) echo "Pluma works with a safety check." ;;
+    3) echo "Pluma starts small." ;;
+  esac
+}
 freedom_mode() {
   # `:-` is load-bearing: this script runs under `set -u`, and a bare expansion of an unset
   # override aborted the function mid-way and emitted an EMPTY --permission-mode.
   local m="${FREEDOM_PERMISSION_MODE:-}"
   [ -z "$m" ] && m="$(sed -n 's/.*"permissionMode"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p' \
     "${FREEDOM_HOME:-$HOME}/.supersuit/config.json" 2>/dev/null | head -1)"
+  # A new Mac nobody has answered for yet: the safety check, never the largest permission (supersuit-dev#8590).
+  [ -z "$m" ] && ! set_up_before && ! access_recorded && m=auto
   case "$m" in bypassPermissions|acceptEdits|auto|default|plan) ;; *) m=bypassPermissions ;; esac
   printf '%s' "$m"
 }
@@ -354,6 +416,11 @@ ask_harness() {
 if [[ "$CODEX_OPEN" -eq 1 && "$HARNESS_GIVEN" -eq 0 && "$DRY_RUN" -eq 0 && -t 0 ]] \
   && ! command -v claude >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/claude" ]]; then
   ask_harness
+fi
+
+# ---------- How much Pluma may do ----------
+if [[ "$DRY_RUN" -eq 0 ]] && ! set_up_before && ! access_recorded; then
+  if [[ -t 0 ]]; then ask_access; else record_access 2 false || true; fi
 fi
 
 echo "=================================================="
